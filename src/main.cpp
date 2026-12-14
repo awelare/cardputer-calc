@@ -1,13 +1,46 @@
+
 #include <M5Cardputer.h>
 #include "engine.h"
 #include "state.h"
 #include "ui.h"
 
+#include <vector>
+#include <stdint.h>
+#include <ctype.h>
+
 static State st;
 static int recallIdx = 0;
 
+// Запоминаем физические позиции удерживаемых клавиш.
+// Это надёжнее сравнения s.word: символы могут меняться
+// при нажатии Shift или Ctrl.
+static std::vector<uint16_t> previousKeys;
+
+static bool prevDel = false;
+static bool prevEnter = false;
+static bool prevTab = false;
+static bool prevOpt = false;
+
+static bool prevUp = false;
+static bool prevDown = false;
+static bool prevLeft = false;
+static bool prevRight = false;
+
+static uint16_t keyPositionCode(const auto& pos) {
+  return ((uint16_t)pos.y << 8) | (uint16_t)pos.x;
+}
+
+static bool containsCode(const std::vector<uint16_t>& list, uint16_t code) {
+  for (uint16_t v : list) {
+    if (v == code) return true;
+  }
+  return false;
+}
+
 static void insertChar(char c) {
-  st.input = st.input.substring(0, st.cursor) + String(c) + st.input.substring(st.cursor);
+  st.input = st.input.substring(0, st.cursor) +
+             String(c) +
+             st.input.substring(st.cursor);
   st.cursor++;
 }
 
@@ -25,29 +58,43 @@ static void backspace() {
 static void openView(const String& text) {
   st.lines.clear();
   st.top = 0;
+
   int pos = 0;
   bool first = true;
+
   while (pos <= (int)text.length()) {
     int nl = text.indexOf('\n', pos);
-    String line = nl < 0 ? text.substring(pos) : text.substring(pos, nl);
+    String line = nl < 0 ? text.substring(pos)
+                         : text.substring(pos, nl);
+
     if (first) st.viewTitle = line;
     else st.lines.push_back(line);
+
     first = false;
+
     if (nl < 0) break;
     pos = nl + 1;
   }
+
   st.view = true;
 }
 
 static void submit() {
   if (st.input.length() == 0) return;
+
   String r = evalExpr(st.input, st.deg, st.frac);
-  if (r.length() > 0 && r[0] == '@') {  // результат-таблица
+
+  if (r.length() > 0 && r[0] == '@') {
     openView(r.substring(1));
     r = "[таблица]";
   }
+
   st.history.push_back({st.input, r});
-  if (st.history.size() > 20) st.history.erase(st.history.begin());
+
+  if (st.history.size() > 20) {
+    st.history.erase(st.history.begin());
+  }
+
   st.input = "";
   st.cursor = 0;
   recallIdx = st.history.size();
@@ -56,15 +103,40 @@ static void submit() {
 static void recall(int dir) {
   int n = st.history.size();
   if (n == 0) return;
+
   recallIdx += dir;
+
   if (recallIdx < 0) recallIdx = 0;
+
   if (recallIdx >= n) {
     recallIdx = n;
     st.input = "";
   } else {
     st.input = st.history[recallIdx].expr;
   }
+
   st.cursor = st.input.length();
+}
+
+// Ctrl-комбинации.
+// Ctrl+Q начинает ввод quad(a,b,c).
+static void handleCtrl(char c) {
+  c = (char)tolower((unsigned char)c);
+
+  switch (c) {
+    case 'r': insertStr("sqrt("); break;
+    case 'q': insertStr("quad("); break;
+    case 's': insertStr("^2"); break;
+    case 'c': insertStr("^3"); break;
+    case 'x': insertStr("^(-1)"); break;
+    case 'p': insertStr("pi"); break;
+
+    case 'l': insertStr("ln("); break;
+    case 't': insertStr("tan("); break;
+    case 'g': insertStr("log("); break;
+    case 'e': insertStr("exp("); break;
+    case 'a': insertStr("abs("); break;
+  }
 }
 
 void setup() {
@@ -75,71 +147,135 @@ void setup() {
 
 void loop() {
   M5Cardputer.update();
+
   auto& kb = M5Cardputer.Keyboard;
+  auto s = kb.keysState();
+
   bool dirty = false;
 
-  // Кнопка G0 (сверху на корпусе): закрыть таблицу
+  // Определяем новые физически нажатые клавиши.
+  // Не используем isChange(): он сравнивает только количество клавиш.
+  std::vector<uint16_t> currentKeys;
+  std::vector<uint16_t> newKeys;
+
+  const auto& keyList = kb.keyList();
+
+  for (const auto& pos : keyList) {
+    uint16_t code = keyPositionCode(pos);
+    currentKeys.push_back(code);
+
+    if (!containsCode(previousKeys, code)) {
+      newKeys.push_back(code);
+    }
+  }
+
+  previousKeys = currentKeys;
+
+  // Отслеживаем специальные клавиши по фронту нажатия.
+  bool delPressed = s.del && !prevDel;
+  bool enterPressed = s.enter && !prevEnter;
+  bool tabPressed = s.tab && !prevTab;
+  bool optPressed = s.opt && !prevOpt;
+
+  prevDel = s.del;
+  prevEnter = s.enter;
+  prevTab = s.tab;
+  prevOpt = s.opt;
+
+  // Стрелки Fn.
+  bool upPressed = s.up && !prevUp;
+  bool downPressed = s.down && !prevDown;
+  bool leftPressed = s.left && !prevLeft;
+  bool rightPressed = s.right && !prevRight;
+
+  prevUp = s.up;
+  prevDown = s.down;
+  prevLeft = s.left;
+  prevRight = s.right;
+
+  // Кнопка G0: закрыть таблицу.
   if (M5Cardputer.BtnA.wasPressed() && st.view) {
     st.view = false;
     dirty = true;
   }
 
-  if (kb.isChange() && kb.isPressed()) {
-    auto s = kb.keysState();
+  if (!newKeys.empty() || delPressed || enterPressed ||
+      tabPressed || optPressed || upPressed || downPressed ||
+      leftPressed || rightPressed) {
+
     if (st.view) {
-      // Экран таблицы (без Fn): ; вверх, . вниз, , страница вверх, / страница вниз
-      // Выход: Esc (клавиша `), Enter, Del, Tab или кнопка G0
-      for (char c : s.word) {
-        if (c == ';') st.top--;
-        else if (c == '.') st.top++;
-        else if (c == ',') st.top -= 5;
-        else if (c == '/') st.top += 5;
-        else if (c == '`' || c == 27) st.view = false;
+      // Навигация по таблицам через Fn + стрелки.
+      if (upPressed) st.top--;
+      if (downPressed) st.top++;
+      if (leftPressed) st.top -= 5;
+      if (rightPressed) st.top += 5;
+
+      if (enterPressed || delPressed || tabPressed) {
+        st.view = false;
       }
-      if (s.enter || s.del || s.tab) st.view = false;
+
       int maxTop = (int)st.lines.size() - 6;
       if (maxTop < 0) maxTop = 0;
+
       if (st.top > maxTop) st.top = maxTop;
       if (st.top < 0) st.top = 0;
     } else {
       if (s.fn) {
-        // Fn + ; . , /  = стрелки вверх, вниз, влево, вправо
-        for (char c : s.word) {
-          if (c == ',' && st.cursor > 0) st.cursor--;
-          else if (c == '/' && st.cursor < (int)st.input.length()) st.cursor++;
-          else if (c == ';') recall(-1);
-          else if (c == '.') recall(+1);
+        // Fn + стрелки:
+        // ←/→ — курсор, ↑/↓ — история.
+        if (leftPressed && st.cursor > 0) {
+          st.cursor--;
         }
-      } else if (s.ctrl) {
-        // Ctrl + буква = быстрая вставка
-        for (char c : s.word) {
-          if (c == 'r' || c == 'R') insertStr("sqrt(");
-          else if (c == 's' || c == 'S') insertStr("^2");
-          else if (c == 'c' || c == 'C') insertStr("^3");
-          else if (c == 'x' || c == 'X') insertStr("^(-1)");
-          else if (c == 'p' || c == 'P') insertStr("pi");
+
+        if (rightPressed && st.cursor < (int)st.input.length()) {
+          st.cursor++;
         }
+
+        if (upPressed) recall(-1);
+        if (downPressed) recall(+1);
       } else {
-        for (char c : s.word) insertChar(c);
+        // Обрабатываем только новые физические клавиши.
+        for (const auto& pos : keyList) {
+          uint16_t code = keyPositionCode(pos);
+
+          if (!containsCode(newKeys, code)) continue;
+
+          char c = (char)kb.getKey(pos);
+
+          // Управляющие клавиши не являются печатными символами.
+          if (c < 32 || c > 126) continue;
+
+          if (s.ctrl) {
+            handleCtrl(c);
+          } else {
+            insertChar(c);
+          }
+        }
       }
-      if (s.del) backspace();
-      if (s.enter) submit();
-      if (s.tab) st.deg = !st.deg;    // Tab: DEG/RAD
-      if (s.opt) st.frac = !st.frac;  // Opt: FRAC/DEC
+
+      if (delPressed) backspace();
+      if (enterPressed) submit();
+
+      if (tabPressed) st.deg = !st.deg;
+      if (optPressed) st.frac = !st.frac;
     }
+
     dirty = true;
   }
 
+  // Мерцание курсора.
   static uint32_t blink = 0;
   uint32_t phase = millis() / 500;
+
   if (phase != blink) {
     blink = phase;
     dirty = true;
   }
 
   if (dirty) {
-    auto s = kb.keysState();
-    ui::draw(st, s.shift, s.fn);
+    auto state = kb.keysState();
+    ui::draw(st, state.shift, state.fn);
   }
+
   delay(5);
 }
