@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cctype>
 #include <vector>
 
 namespace calc {
@@ -410,7 +411,8 @@ Num parseNumberAt(const std::string& s, size_t& p) {
   std::string t = s.substr(st, p - st);
   return mkD(std::strtod(t.c_str(), nullptr));
 }
-
+  // Предобъявление: реализация ниже, в конце anonymous namespace
+  Num fnConv(int64_t from, int64_t to, const std::string& x);
 struct Parser {
   const std::string& s;
   size_t p;
@@ -536,8 +538,37 @@ struct Parser {
     fail("Синтаксис");
     return mkI(0);
   }
+  // conv(from, to, x) — аргументы читаются как строки (в x бывают буквы A-Z)
+  Num parseConvArgs() {
+    p++;  // пропустить '('
+    std::vector<std::string> args;
+    std::string cur;
+    int depth = 0;
+    while (p < s.size()) {
+      char c = s[p];
+      if (c == '(') { depth++; cur += c; p++; }
+      else if (c == ')') {
+        if (depth == 0) { args.push_back(cur); p++; break; }
+        depth--; cur += c; p++;
+      } else if (c == ',' && depth == 0) {
+        args.push_back(cur); cur.clear(); p++;
+      } else {
+        cur += c; p++;
+      }
+    }
+    for (auto& a : args) {
+      std::string t;
+      for (char c : a) if (c != ' ') t += c;
+      a = t;
+    }
+    if (args.size() != 3) { fail("conv: 3 аргумента"); return mkI(0); }
+    int64_t from = atoll(args[0].c_str());
+    int64_t to   = atoll(args[1].c_str());
+    return fnConv(from, to, args[2]);
+  }
 
   Num identifier(const std::string& id) {
+    if (id == "conv") { ws(); if (peek() == '(') return parseConvArgs(); }
     ws();
     if (peek() == '(') {
       p++;
@@ -1332,6 +1363,235 @@ bool splitList(const std::string& raw, std::vector<std::string>& parts) {
   }
   return true;
 }
+// ==================== Системы счисления ====================
+int digitVal(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'A' && c <= 'Z') return c - 'A' + 10;
+  if (c >= 'a' && c <= 'z') return c - 'a' + 10;
+  return -1;
+}
+
+char digitChar(int d) {
+  if (d < 10) return '0' + d;
+  return 'A' + (d - 10);
+}
+
+Num fnConv(int64_t from, int64_t to, const std::string& x) {
+  if (from < 2 || from > 36 || to < 2 || to > 36) { fail("СС 2..36"); return mkI(0); }
+  if (x.empty()) { fail("Синтаксис"); return mkI(0); }
+
+  bool neg = false;
+  size_t p = 0;
+  if (x[0] == '-') { neg = true; p = 1; }
+
+  unsigned long long iv = 0;
+  for (; p < x.size(); p++) {
+    int d = digitVal(x[p]);
+    if (d < 0 || d >= from) { fail("Неверная цифра"); return mkI(0); }
+    if (iv > (0xFFFFFFFFFFFFFFFFULL - (unsigned long long)d) / (unsigned long long)from) {
+      fail("Слишком большое");
+      return mkI(0);
+    }
+    iv = iv * (unsigned long long)from + (unsigned long long)d;
+  }
+
+  if (iv == 0) { g_text = "0"; return mkI(0); }
+
+  std::string out;
+  unsigned long long a = iv;
+  while (a > 0) {
+    int d = (int)(a % (unsigned long long)to);
+    out += digitChar(d);
+    a /= (unsigned long long)to;
+  }
+  std::string r;
+  if (neg) r += "-";
+  for (size_t i = out.size(); i > 0; i--) r += out[i - 1];
+  g_text = r;
+  return mkI(0);
+}
+
+// ==================== Логика и таблицы истинности ====================
+bool looksLogicExpr(const std::string& s) {
+  std::string low;
+  low.reserve(s.size());
+  for (char c : s) low += (char)std::tolower((unsigned char)c);
+
+  auto hasWord = [&](const char* w) -> bool {
+    size_t len = 0; while (w[len]) len++;
+    size_t pos = 0;
+    while ((pos = low.find(w, pos)) != std::string::npos) {
+      bool left  = (pos == 0) || !isAlphaC(low[pos - 1]);
+      bool right = (pos + len == low.size()) || !isAlphaC(low[pos + len]);
+      if (left && right) return true;
+      pos += len;
+    }
+    return false;
+  };
+
+  if (hasWord("and") || hasWord("or") || hasWord("not") || hasWord("xor")) return true;
+  if (s.find('&') != std::string::npos) return true;
+  if (s.find('|') != std::string::npos) return true;
+  return false;
+}
+
+struct LogicParser {
+  const std::string& s;
+  size_t p;
+  const std::vector<bool>& vars;
+  bool ok;
+
+  LogicParser(const std::string& str, const std::vector<bool>& v)
+    : s(str), p(0), vars(v), ok(true) {}
+
+  char peek() const { return p < s.size() ? s[p] : '\0'; }
+  void ws() { while (p < s.size() && s[p] == ' ') p++; }
+
+  bool eatWord(const char* w) {
+    ws();
+    size_t len = 0; while (w[len]) len++;
+    if (p + len > s.size()) return false;
+    for (size_t i = 0; i < len; i++) {
+      if (std::tolower((unsigned char)s[p + i]) != w[i]) return false;
+    }
+    if (p + len < s.size() && isAlphaC(s[p + len])) return false;
+    p += len;
+    return true;
+  }
+
+  bool parseAll() {
+    bool v = parseOr();
+    ws();
+    if (ok && p < s.size()) { ok = false; fail("Синтаксис"); }
+    return v;
+  }
+
+  bool parseOr() {
+    bool v = parseXor();
+    while (ok) {
+      ws();
+      if (peek() == '|') { p++; bool r = parseXor(); v = v || r; }
+      else if (eatWord("or")) { bool r = parseXor(); v = v || r; }
+      else break;
+    }
+    return v;
+  }
+
+  bool parseXor() {
+    bool v = parseAnd();
+    while (ok) {
+      ws();
+      if (eatWord("xor")) { bool r = parseAnd(); v = v != r; }
+      else break;
+    }
+    return v;
+  }
+
+  bool parseAnd() {
+    bool v = parseNot();
+    while (ok) {
+      ws();
+      if (peek() == '&') { p++; bool r = parseNot(); v = v && r; }
+      else if (eatWord("and")) { bool r = parseNot(); v = v && r; }
+      else break;
+    }
+    return v;
+  }
+
+  bool parseNot() {
+    ws();
+    if (eatWord("not")) return !parseNot();
+    if (peek() == '!') { p++; return !parseNot(); }
+    return parsePrimary();
+  }
+
+  bool parsePrimary() {
+    ws();
+    char c = peek();
+    if (c == '0') { p++; return false; }
+    if (c == '1') { p++; return true; }
+    if (c == '(') {
+      p++;
+      bool v = parseOr();
+      ws();
+      if (peek() == ')') p++;
+      else { ok = false; fail("Синтаксис"); }
+      return v;
+    }
+    if (c >= 'A' && c <= 'Z') {
+      p++;
+      int idx = c - 'A';
+      if (idx < (int)vars.size()) return vars[idx];
+      ok = false; fail("Синтаксис");
+      return false;
+    }
+    ok = false; fail("Синтаксис");
+    return false;
+  }
+};
+
+std::string runLogicExpr(const std::string& s) {
+  std::vector<int> used(26, 0);
+  size_t i = 0;
+  while (i < s.size()) {
+    char c = s[i];
+    if (isAlphaC(c)) {
+      size_t j = i;
+      while (j < s.size() && isAlphaC(s[j])) j++;
+      std::string tok = s.substr(i, j - i);
+      std::string lowTok;
+      for (char cc : tok) lowTok += (char)std::tolower((unsigned char)cc);
+      if (lowTok != "and" && lowTok != "or" && lowTok != "not" && lowTok != "xor") {
+        for (char cc : tok) {
+          if (cc >= 'A' && cc <= 'Z') used[cc - 'A'] = 1;
+          else if (cc >= 'a' && cc <= 'z') used[cc - 'a'] = 1;
+        }
+      }
+      i = j;
+    } else i++;
+  }
+
+  std::vector<int> varIdx;
+  for (int k = 0; k < 26; k++) if (used[k]) varIdx.push_back(k);
+
+  // Без переменных — просто вычисляем 0/1
+  if (varIdx.empty()) {
+    std::vector<bool> empty;
+    LogicParser lp(s, empty);
+    bool v = lp.parseAll();
+    if (!lp.ok || g_err) return "";
+    return v ? "1" : "0";
+  }
+
+  int n = (int)varIdx.size();
+  if (n > 5) { fail("Макс. 5 переменных"); return ""; }
+
+  int rows = 1 << n;
+  std::string out = "@Таблица истинности, n=" + i64s(n) + "\n";
+  for (int k = 0; k < n; k++) {
+    if (k) out += " ";
+    out += (char)('A' + varIdx[k]);
+  }
+  out += " | F";
+
+  std::vector<bool> vals(26, false);
+  for (int row = 0; row < rows; row++) {
+    for (int k = 0; k < n; k++) {
+      vals[varIdx[k]] = ((row >> (n - 1 - k)) & 1) != 0;
+    }
+    LogicParser lp(s, vals);
+    bool v = lp.parseAll();
+    if (!lp.ok || g_err) return "";
+    out += "\n";
+    for (int k = 0; k < n; k++) {
+      if (k) out += " ";
+      out += vals[varIdx[k]] ? "1" : "0";
+    }
+    out += " | ";
+    out += v ? "1" : "0";
+  }
+  return out;
+}
 
 }  // namespace
 
@@ -1340,6 +1600,12 @@ std::string evaluate(const std::string& expr, bool deg, bool frac) {
   g_err = nullptr;
   g_text.clear();
   g_frac = frac;
+  // Логические выражения — раньше обычного парсера
+  if (looksLogicExpr(expr)) {
+    std::string r = runLogicExpr(expr);
+    if (g_err) return std::string("Ошибка: ") + g_err;
+    return r;
+  }
   std::vector<std::string> parts;
   if (!hasVarX(expr) && splitList(expr, parts)) {
     std::vector<Num> vals;

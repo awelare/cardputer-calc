@@ -1,4 +1,3 @@
-
 #include <M5Cardputer.h>
 #include "engine.h"
 #include "state.h"
@@ -11,9 +10,6 @@
 static State st;
 static int recallIdx = 0;
 
-// Запоминаем физические позиции удерживаемых клавиш.
-// Это надёжнее сравнения s.word: символы могут меняться
-// при нажатии Shift или Ctrl.
 static std::vector<uint16_t> previousKeys;
 
 static bool prevDel = false;
@@ -118,8 +114,6 @@ static void recall(int dir) {
   st.cursor = st.input.length();
 }
 
-// Ctrl-комбинации.
-// Ctrl+Q начинает ввод quad(a,b,c).
 static void handleCtrl(char c) {
   c = (char)tolower((unsigned char)c);
 
@@ -130,12 +124,16 @@ static void handleCtrl(char c) {
     case 'c': insertStr("^3"); break;
     case 'x': insertStr("^(-1)"); break;
     case 'p': insertStr("pi"); break;
-
     case 'l': insertStr("ln("); break;
     case 't': insertStr("tan("); break;
     case 'g': insertStr("log("); break;
     case 'e': insertStr("exp("); break;
     case 'a': insertStr("abs("); break;
+    case 'b': insertStr("conv("); break;
+    case 'n': insertStr("not "); break;
+    case 'j': insertStr("and "); break;
+    case 'k': insertStr("or "); break;
+    case 'm': insertStr("xor "); break;
   }
 }
 
@@ -153,8 +151,6 @@ void loop() {
 
   bool dirty = false;
 
-  // Определяем новые физически нажатые клавиши.
-  // Не используем isChange(): он сравнивает только количество клавиш.
   std::vector<uint16_t> currentKeys;
   std::vector<uint16_t> newKeys;
 
@@ -171,7 +167,7 @@ void loop() {
 
   previousKeys = currentKeys;
 
-  // Отслеживаем специальные клавиши по фронту нажатия.
+  // ---- Специальные клавиши по фронту ----
   bool delPressed = s.del && !prevDel;
   bool enterPressed = s.enter && !prevEnter;
   bool tabPressed = s.tab && !prevTab;
@@ -182,16 +178,26 @@ void loop() {
   prevTab = s.tab;
   prevOpt = s.opt;
 
-  // Стрелки Fn.
-  bool upPressed = s.up && !prevUp;
-  bool downPressed = s.down && !prevDown;
-  bool leftPressed = s.left && !prevLeft;
-  bool rightPressed = s.right && !prevRight;
+  // ---- Стрелки: Fn + ; , . / ----
+  bool upNow = false, downNow = false, leftNow = false, rightNow = false;
+  if (s.fn) {
+    for (char c : s.word) {
+      if (c == ';') upNow = true;
+      else if (c == ',') leftNow = true;
+      else if (c == '.') downNow = true;
+      else if (c == '/') rightNow = true;
+    }
+  }
 
-  prevUp = s.up;
-  prevDown = s.down;
-  prevLeft = s.left;
-  prevRight = s.right;
+  bool upPressed = upNow && !prevUp;
+  bool downPressed = downNow && !prevDown;
+  bool leftPressed = leftNow && !prevLeft;
+  bool rightPressed = rightNow && !prevRight;
+
+  prevUp = upNow;
+  prevDown = downNow;
+  prevLeft = leftNow;
+  prevRight = rightNow;
 
   // Кнопка G0: закрыть таблицу.
   if (M5Cardputer.BtnA.wasPressed() && st.view) {
@@ -204,7 +210,6 @@ void loop() {
       leftPressed || rightPressed) {
 
     if (st.view) {
-      // Навигация по таблицам через Fn + стрелки.
       if (upPressed) st.top--;
       if (downPressed) st.top++;
       if (leftPressed) st.top -= 5;
@@ -220,21 +225,19 @@ void loop() {
       if (st.top > maxTop) st.top = maxTop;
       if (st.top < 0) st.top = 0;
     } else {
+      // ---- Del (Backspace) обрабатываем ДО fn-ветки, чтобы работало без Fn ----
+      if (delPressed) {
+        backspace();
+        dirty = true;
+      }
+
       if (s.fn) {
-        // Fn + стрелки:
-        // ←/→ — курсор, ↑/↓ — история.
-        if (leftPressed && st.cursor > 0) {
-          st.cursor--;
-        }
-
-        if (rightPressed && st.cursor < (int)st.input.length()) {
-          st.cursor++;
-        }
-
+        // Fn + стрелки: ←/→ курсор, ↑/↓ история.
+        if (leftPressed && st.cursor > 0) st.cursor--;
+        if (rightPressed && st.cursor < (int)st.input.length()) st.cursor++;
         if (upPressed) recall(-1);
         if (downPressed) recall(+1);
       } else {
-        // Обрабатываем только новые физические клавиши.
         for (const auto& pos : keyList) {
           uint16_t code = keyPositionCode(pos);
 
@@ -242,7 +245,25 @@ void loop() {
 
           char c = (char)kb.getKey(pos);
 
-          // Управляющие клавиши не являются печатными символами.
+          // Фоллбэк 1: физический Backspace приходит как 8 или 127.
+          if (c == 8 || c == 127) {
+            if (!delPressed) backspace();
+            dirty = true;
+            continue;
+          }
+
+          // Фоллбэк 2: клавиша Del в правом верхнем углу приходит как '*'.
+          // Позиция: верхний ряд (y == 0), правый край (x >= 12).
+          if (c == '*' && pos.y == 0 && pos.x >= 12) {
+            if (!delPressed) backspace();
+            dirty = true;
+            continue;
+          }
+
+          // Не вставляем символы, пока зажат Enter (на некоторых раскладках
+          // Enter возвращает печатный символ вроде '(' вместо '\n').
+          if (s.enter) continue;
+
           if (c < 32 || c > 126) continue;
 
           if (s.ctrl) {
@@ -250,20 +271,18 @@ void loop() {
           } else {
             insertChar(c);
           }
+          dirty = true;
         }
+
+        if (enterPressed) submit();
+        if (tabPressed) st.deg = !st.deg;
+        if (optPressed) st.frac = !st.frac;
       }
-
-      if (delPressed) backspace();
-      if (enterPressed) submit();
-
-      if (tabPressed) st.deg = !st.deg;
-      if (optPressed) st.frac = !st.frac;
     }
 
     dirty = true;
   }
 
-  // Мерцание курсора.
   static uint32_t blink = 0;
   uint32_t phase = millis() / 500;
 
