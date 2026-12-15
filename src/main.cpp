@@ -1,4 +1,6 @@
 #include <M5Cardputer.h>
+#include <Preferences.h>
+#include "theme.h"
 #include "engine.h"
 #include "state.h"
 #include "ui.h"
@@ -10,6 +12,8 @@
 
 static State st;
 static int recallIdx = 0;
+
+static Preferences prefs;
 
 static std::vector<uint16_t> previousKeys;
 
@@ -134,6 +138,11 @@ static void handleCtrl(char c) {
     case 'j': insertStr("and "); break;
     case 'k': insertStr("or "); break;
     case 'm': insertStr("xor "); break;
+    case 'h': {
+      st.themeIdx = (st.themeIdx + 1) % Theme::THEME_COUNT;
+      prefs.putInt("theme", st.themeIdx);
+      break;
+    }
   }
 }
 
@@ -181,9 +190,13 @@ static void finishEdit(bool save) {
   }
 }
 
+
 void setup() {
   auto cfg = M5.config();
   M5Cardputer.begin(cfg, true);
+  prefs.begin("calc", false);
+  st.themeIdx = prefs.getInt("theme", 0);
+  if (st.themeIdx < 0 || st.themeIdx >= Theme::THEME_COUNT) st.themeIdx = 0;
   ui::begin();
 }
 

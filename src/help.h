@@ -25,6 +25,7 @@ static const char HELP_TEXT[] =
     "Ctrl+J = and \n"
     "Ctrl+K = or \n"
     "Ctrl+M = xor \n"
+    "Ctrl+H = тема\n"
     "~Ввод\n"
     "( ) ^ * - Shift+цифры\n"
     "1/3+1/6 = 1/2 (дроби)\n"

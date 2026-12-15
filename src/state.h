@@ -26,6 +26,7 @@ struct State {
   String viewTitle;
   std::vector<String> lines;
   int top = 0;
+  int themeIdx = 0;
 
   // Графики
   bool plotForm = false;
