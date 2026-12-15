@@ -413,12 +413,14 @@ Num parseNumberAt(const std::string& s, size_t& p) {
 }
   // Предобъявление: реализация ниже, в конце anonymous namespace
   Num fnConv(int64_t from, int64_t to, const std::string& x);
-struct Parser {
-  const std::string& s;
-  size_t p;
-  bool deg;
+  struct Parser {
+    const std::string& s;
+    size_t p;
+    bool deg;
+    bool plotMode = false;
+    Num plotX = mkI(0);
 
-  Parser(const std::string& str, bool d) : s(str), p(0), deg(d) {}
+    Parser(const std::string& str, bool d) : s(str), p(0), deg(d) {}
 
   char peek() const { return p < s.size() ? s[p] : '\0'; }
   void ws() {
@@ -567,10 +569,11 @@ struct Parser {
     return fnConv(from, to, args[2]);
   }
 
-  Num identifier(const std::string& id) {
-    if (id == "conv") { ws(); if (peek() == '(') return parseConvArgs(); }
-    ws();
-    if (peek() == '(') {
+    Num identifier(const std::string& id) {
+      if (plotMode && id == "x") return plotX;
+      if (id == "conv") { ws(); if (peek() == '(') return parseConvArgs(); }
+      ws();
+      if (peek() == '(') {
       p++;
       std::vector<Num> args;
       args.push_back(expr());
@@ -1594,6 +1597,23 @@ std::string runLogicExpr(const std::string& s) {
 }
 
 }  // namespace
+  double evalAtX(const std::string& expr, double x, bool deg) {
+  initCtx();
+  g_err = nullptr;
+  g_text.clear();
+  g_frac = false;
+
+  std::string s;
+  for (char c : expr) if (c != ' ') s += c;
+  if (s.empty()) return std::nan("");
+
+  Parser ps(s, deg);
+  ps.plotMode = true;
+  ps.plotX = mkD(x);
+  Num v = ps.parseAll();
+  if (g_err) return std::nan("");
+  return dbl(v);
+}
 
 std::string evaluate(const std::string& expr, bool deg, bool frac) {
   initCtx();
